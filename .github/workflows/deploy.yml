@@ -5,22 +5,25 @@ on:
     branches:
       - main
 
+# Required for GHCR
 permissions:
   contents: read
   packages: write
 
 env:
   IMAGE_NAME: node1
-  VERSION: latest
+  IMAGE_TAG: latest
+
   AWS_REGION: ap-south-1
   ECR_REGISTRY: 144410074489.dkr.ecr.ap-south-1.amazonaws.com
   ECR_REPOSITORY: node1-project
 
+
 jobs:
 
-  # ============================================================
-  # 1. BUILD DOCKER IMAGE
-  # ============================================================
+  # ==========================================================
+  # 1. BUILD
+  # ==========================================================
 
   build:
     name: 1 - Build Docker Image
@@ -34,17 +37,19 @@ jobs:
       - name: Build Docker Image
         run: |
           docker build \
-            -t ${{ env.IMAGE_NAME }}:${{ env.VERSION }} .
+            -t ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} .
 
       - name: Verify Docker Image
         run: |
           docker images
-          docker inspect ${{ env.IMAGE_NAME }}:${{ env.VERSION }} > /dev/null
+          docker inspect ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
 
+      # Save the image so the same image can be used
+      # by all three registry jobs.
       - name: Save Docker Image
         run: |
           docker save \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
+            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} \
             -o node1-image.tar
 
       - name: Upload Docker Image
@@ -54,12 +59,12 @@ jobs:
           path: node1-image.tar
 
 
-  # ============================================================
-  # 2. PUSH TO DOCKER HUB
-  # ============================================================
+  # ==========================================================
+  # 2A. DOCKER HUB
+  # ==========================================================
 
   push-dockerhub:
-    name: 2 - Push to Docker Hub
+    name: 2A - Push to Docker Hub
     needs: build
     runs-on: ubuntu-latest
 
@@ -80,24 +85,24 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Tag Image for Docker Hub
+      - name: Tag Image
         run: |
           docker tag \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} \
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
 
-      - name: Push Image to Docker Hub
+      - name: Push Image
         run: |
           docker push \
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
 
 
-  # ============================================================
-  # 3. PUSH TO GHCR
-  # ============================================================
+  # ==========================================================
+  # 2B. GHCR
+  # ==========================================================
 
   push-ghcr:
-    name: 3 - Push to GHCR
+    name: 2B - Push to GHCR
     needs: build
     runs-on: ubuntu-latest
 
@@ -119,24 +124,24 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tag Image for GHCR
+      - name: Tag Image
         run: |
           docker tag \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
-            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} \
+            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
 
-      - name: Push Image to GHCR
+      - name: Push Image
         run: |
           docker push \
-            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
 
 
-  # ============================================================
-  # 4. PUSH TO AWS ECR
-  # ============================================================
+  # ==========================================================
+  # 2C. AWS ECR
+  # ==========================================================
 
   push-ecr:
-    name: 4 - Push to AWS ECR
+    name: 2C - Push to AWS ECR
     needs: build
     runs-on: ubuntu-latest
 
@@ -161,96 +166,107 @@ jobs:
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Tag Image for ECR
+      - name: Tag Image
         run: |
           docker tag \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
-            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.VERSION }}
+            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }} \
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
 
-      - name: Push Image to ECR
+      - name: Push Image
         run: |
           docker push \
-            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.VERSION }}
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
 
 
-  # ============================================================
-  # 5. DEPLOY ON EC2
-  # ============================================================
+  # ==========================================================
+  # 3. DEPLOY ON EC2
+  # ==========================================================
 
   deploy:
-    name: 5 - Deploy on EC2
+    name: 3 - Deploy on EC2
     needs:
       - push-dockerhub
       - push-ghcr
       - push-ecr
+
     runs-on: ubuntu-latest
 
     steps:
 
-      - name: Deploy Application on EC2
+      - name: Deploy Application
         uses: appleboy/ssh-action@v1.2.2
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
+
           script: |
 
-            echo "Pulling latest Docker image..."
+            echo "================================"
+            echo "Pulling Docker Image"
+            echo "================================"
 
             docker pull \
-              ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+              ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
 
-            echo "Stopping old container..."
+            echo "================================"
+            echo "Stopping Old Container"
+            echo "================================"
 
             docker stop node1-container || true
 
-            echo "Removing old container..."
+            echo "================================"
+            echo "Removing Old Container"
+            echo "================================"
 
             docker rm node1-container || true
 
-            echo "Starting new container..."
+            echo "================================"
+            echo "Starting New Container"
+            echo "================================"
 
             docker run -d \
               --name node1-container \
-              -p 3000:3000 \
-              ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+              -p 80:80 \
+              ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
 
-            echo "Deployment completed."
+            echo "================================"
+            echo "Deployment Completed"
+            echo "================================"
 
 
-  # ============================================================
-  # 6. POST DEPLOYMENT
-  # ============================================================
+  # ==========================================================
+  # 4. POST DEPLOYMENT
+  # ==========================================================
 
   post-deploy:
-    name: 6 - Post Deployment Verification
+    name: 4 - Post Deployment Verification
     needs: deploy
     runs-on: ubuntu-latest
 
     steps:
 
-      - name: Check Application on EC2
+      - name: Verify EC2 Deployment
         uses: appleboy/ssh-action@v1.2.2
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
+
           script: |
 
-            echo "=============================="
-            echo "Docker Container Status"
-            echo "=============================="
+            echo "================================"
+            echo "Container Status"
+            echo "================================"
 
             docker ps
 
-            echo ""
-            echo "=============================="
-            echo "Application Logs"
-            echo "=============================="
+            echo "================================"
+            echo "Container Logs"
+            echo "================================"
 
             docker logs --tail 20 node1-container
 
-            echo ""
-            echo "=============================="
+            echo "================================"
             echo "Deployment Successful"
-            echo "=============================="
+            echo "================================"
