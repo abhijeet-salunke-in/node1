@@ -16,9 +16,9 @@ env:
 
 jobs:
 
-  # ==========================================================
-  # JOB 1: BUILD IMAGE ON GITHUB RUNNER
-  # ==========================================================
+  # ============================================================
+  # JOB 1: BUILD DOCKER IMAGE
+  # ============================================================
 
   build:
     name: 1 - Build Docker Image
@@ -31,11 +31,14 @@ jobs:
 
       - name: Build Docker Image
         run: |
-          docker build -t $IMAGE_NAME:${{ github.sha }} .
+          docker build \
+            -t $IMAGE_NAME:${{ github.sha }} .
 
       - name: Save Docker Image
         run: |
-          docker save $IMAGE_NAME:${{ github.sha }} -o image.tar
+          docker save \
+            $IMAGE_NAME:${{ github.sha }} \
+            -o image.tar
 
       - name: Upload Docker Image Artifact
         uses: actions/upload-artifact@v4
@@ -45,96 +48,12 @@ jobs:
           retention-days: 7
 
 
-  # ==========================================================
-  # JOB 2: DOCKER HUB + GHCR
-  # ==========================================================
-
-  push-public:
-    name: 2 - Push to Docker Hub and GHCR
-    needs: build
-    runs-on: ubuntu-latest
-
-    steps:
-
-      - name: Download Docker Image
-        uses: actions/download-artifact@v4
-        with:
-          name: node-docker-image
-
-      - name: Load Docker Image
-        run: |
-          docker load -i image.tar
-
-
-      # -----------------------------
-      # Docker Hub Login
-      # -----------------------------
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-
-      # -----------------------------
-      # GHCR Login
-      # -----------------------------
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-
-      # -----------------------------
-      # Push to Docker Hub
-      # -----------------------------
-
-      - name: Push to Docker Hub
-        run: |
-
-          docker tag $IMAGE_NAME:${{ github.sha }} \
-            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:${{ github.sha }}
-
-          docker tag $IMAGE_NAME:${{ github.sha }} \
-            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:latest
-
-          docker push \
-            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:${{ github.sha }}
-
-          docker push \
-            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:latest
-
-
-      # -----------------------------
-      # Push to GHCR
-      # -----------------------------
-
-      - name: Push to GHCR
-        run: |
-
-          docker tag $IMAGE_NAME:${{ github.sha }} \
-            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:${{ github.sha }}
-
-          docker tag $IMAGE_NAME:${{ github.sha }} \
-            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:latest
-
-          docker push \
-            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:${{ github.sha }}
-
-          docker push \
-            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:latest
-
-
-  # ==========================================================
-  # JOB 3: AWS ECR
-  # ==========================================================
+  # ============================================================
+  # JOB 2: PUSH TO AWS ECR
+  # ============================================================
 
   push-ecr:
-    name: 3 - Push to AWS ECR
+    name: 2 - Push Image to AWS ECR
     needs: build
     runs-on: ubuntu-latest
 
@@ -148,7 +67,6 @@ jobs:
       - name: Load Docker Image
         run: |
           docker load -i image.tar
-
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -157,24 +75,26 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-
-      - name: Push to ECR
+      - name: Tag Image for ECR
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-
         run: |
-
-          docker tag $IMAGE_NAME:${{ github.sha }} \
+          docker tag \
+            $IMAGE_NAME:${{ github.sha }} \
             $ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
 
-          docker tag $IMAGE_NAME:${{ github.sha }} \
+          docker tag \
+            $IMAGE_NAME:${{ github.sha }} \
             $ECR_REGISTRY/$ECR_REPOSITORY:latest
 
+      - name: Push Image to ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
           docker push \
             $ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
 
@@ -182,16 +102,104 @@ jobs:
             $ECR_REGISTRY/$ECR_REPOSITORY:latest
 
 
-  # ==========================================================
-  # JOB 4: EC2 DEPLOYMENT
-  # ==========================================================
+  # ============================================================
+  # JOB 3: PUSH IMAGE TO GHCR
+  # ============================================================
+
+  push-ghcr:
+    name: 3 - Push Image to GHCR
+    needs: push-ecr
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Download Docker Image
+        uses: actions/download-artifact@v4
+        with:
+          name: node-docker-image
+
+      - name: Load Docker Image
+        run: |
+          docker load -i image.tar
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag Image for GHCR
+        run: |
+          docker tag \
+            $IMAGE_NAME:${{ github.sha }} \
+            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:${{ github.sha }}
+
+          docker tag \
+            $IMAGE_NAME:${{ github.sha }} \
+            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:latest
+
+      - name: Push Image to GHCR
+        run: |
+          docker push \
+            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:${{ github.sha }}
+
+          docker push \
+            ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME:latest
+
+
+  # ============================================================
+  # JOB 4: PUSH IMAGE TO DOCKER HUB
+  # ============================================================
+
+  push-dockerhub:
+    name: 4 - Push Image to Docker Hub
+    needs: push-ecr
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Download Docker Image
+        uses: actions/download-artifact@v4
+        with:
+          name: node-docker-image
+
+      - name: Load Docker Image
+        run: |
+          docker load -i image.tar
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Tag Image for Docker Hub
+        run: |
+          docker tag \
+            $IMAGE_NAME:${{ github.sha }} \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:${{ github.sha }}
+
+          docker tag \
+            $IMAGE_NAME:${{ github.sha }} \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:latest
+
+      - name: Push Image to Docker Hub
+        run: |
+          docker push \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:${{ github.sha }}
+
+          docker push \
+            ${{ secrets.DOCKERHUB_USERNAME }}/$IMAGE_NAME:latest
+
+
+  # ============================================================
+  # JOB 5: DEPLOY ECR IMAGE ON EC2
+  # ============================================================
 
   deploy:
-    name: 4 - Deploy on EC2
-    needs:
-      - push-public
-      - push-ecr
-
+    name: 5 - Deploy ECR Image on EC2
+    needs: push-ecr
     runs-on: ubuntu-latest
 
     steps:
@@ -199,13 +207,11 @@ jobs:
       - name: Deploy Through SSH
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
-          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_USERNAME: ${{ secrets.EC2_USER }}
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-
           AWS_REGION: ${{ env.AWS_REGION }}
           ECR_REGISTRY: 144410074489.dkr.ecr.ap-south-1.amazonaws.com
-          ECR_REPOSITORY: node1-project
-
+          ECR_REPOSITORY: ${{ env.ECR_REPOSITORY }}
           IMAGE_TAG: ${{ github.sha }}
 
         run: |
@@ -220,43 +226,33 @@ jobs:
 
           ssh -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
-            "$EC2_USER@$EC2_HOST" \
+            "$EC2_USERNAME@$EC2_HOST" \
             "AWS_REGION='$AWS_REGION' ECR_REGISTRY='$ECR_REGISTRY' ECR_REPOSITORY='$ECR_REPOSITORY' IMAGE_TAG='$IMAGE_TAG' bash -s" <<'REMOTE'
 
           set -e
 
-          echo "======================================"
-          echo "LOGIN TO AWS ECR"
-          echo "======================================"
+          echo "Logging in to Amazon ECR..."
 
-          aws ecr get-login-password \
-            --region "$AWS_REGION" | \
+          aws ecr get-login-password --region "$AWS_REGION" | \
             sudo docker login \
             --username AWS \
-            --password-stdin \
-            "$ECR_REGISTRY"
-
-
-          echo "======================================"
-          echo "PULL IMAGE FROM ECR"
-          echo "======================================"
+            --password-stdin "$ECR_REGISTRY"
 
           IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
+          echo "Pulling image from ECR..."
+
           sudo docker pull "$IMAGE"
 
-
-          echo "======================================"
-          echo "STOP OLD CONTAINER"
-          echo "======================================"
+          echo "Stopping old container..."
 
           sudo docker stop node-app || true
+
+          echo "Removing old container..."
+
           sudo docker rm node-app || true
 
-
-          echo "======================================"
-          echo "START NEW CONTAINER"
-          echo "======================================"
+          echo "Starting new container..."
 
           sudo docker run -d \
             --name node-app \
@@ -264,16 +260,10 @@ jobs:
             -p 80:3000 \
             "$IMAGE"
 
-
-          echo "======================================"
-          echo "CLEAN OLD IMAGES"
-          echo "======================================"
+          echo "Cleaning unused images..."
 
           sudo docker image prune -f
 
-
-          echo "======================================"
-          echo "DEPLOYMENT COMPLETED"
-          echo "======================================"
+          echo "Deployment completed successfully."
 
           REMOTE
