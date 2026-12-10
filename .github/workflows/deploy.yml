@@ -5,13 +5,11 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - 'k8s/**'
 
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
 
@@ -88,13 +86,15 @@ jobs:
 
     steps:
 
-      # STEP 1: Checkout Same GitHub Repository
+      # STEP 1: Checkout ArgoCD Repository
 
-      - name: Checkout Repository
+      - name: Checkout ArgoCD Repository
         uses: actions/checkout@v4
         with:
+          repository: folaneganesh75-afk/node1-argo
           ref: main
-          fetch-depth: 0
+          token: ${{ secrets.ARGOCD_REPO_TOKEN }}
+          path: manifests
 
       # STEP 2: Update Docker Image Tag
 
@@ -103,37 +103,15 @@ jobs:
           IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/node1:${{ github.sha }}
 
         run: |
-
-          python - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-
-          file = Path("k8s/deployment.yml")
-          content = file.read_text()
-
-          pattern = r"(^[ \t]*image:[ \t]*).+$"
-
-          updated, count = re.subn(
-              pattern,
-              lambda match: match.group(1) + os.environ["IMAGE"],
-              content,
-              count=1,
-              flags=re.MULTILINE
-          )
-
-          if count != 1:
-              raise SystemExit("Could not find exactly one image field")
-
-          file.write_text(updated)
-
-          print("Updated image:", os.environ["IMAGE"])
-          PY
+          sed -i "s|image: .*|image: $IMAGE|" \
+            manifests/k8s/deployment.yml
 
       # STEP 3: Commit and Push Changes
 
       - name: Commit and Push Manifest
         run: |
+
+          cd manifests
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -147,4 +125,4 @@ jobs:
 
           git commit -m "Update node1 image to ${{ github.sha }}"
 
-          git push origin HEAD:main
+          git push origin main
