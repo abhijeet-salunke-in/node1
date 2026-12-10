@@ -1,256 +1,128 @@
-name: Multi-Registry CI/CD
+
+name: Node.js Kubernetes ArgoCD CI/CD
 
 on:
   push:
     branches:
       - main
 
+  workflow_dispatch:
+
 permissions:
   contents: read
-  packages: write
-
-env:
-  IMAGE_NAME: node1
-  VERSION: latest
-  AWS_REGION: ap-south-1
-  ECR_REGISTRY: 144410074489.dkr.ecr.ap-south-1.amazonaws.com
-  ECR_REPOSITORY: node1-project
 
 jobs:
 
-  # ============================================================
-  # 1. BUILD DOCKER IMAGE
-  # ============================================================
+  # ======================================
+  # JOB 1: BUILD AND PUSH DOCKER IMAGE
+  # ======================================
 
-  build:
-    name: 1 - Build Docker Image
+  build-and-push:
+
+    name: Build and Push Docker Image
+
     runs-on: ubuntu-latest
 
     steps:
+
+      # STEP 1: Checkout Application Code
 
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Build Docker Image
+      # STEP 2: Get Application Version
+
+      - name: Get Application Version
+        id: version
         run: |
-          docker build \
-            -t ${{ env.IMAGE_NAME }}:${{ env.VERSION }} .
+          VERSION=$(node -p "require('./package.json').version")
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Verify Docker Image
-        run: |
-          docker images
-          docker inspect ${{ env.IMAGE_NAME }}:${{ env.VERSION }} > /dev/null
+      # STEP 3: Docker Hub Login
 
-      - name: Save Docker Image
-        run: |
-          docker save \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
-            -o node1-image.tar
-
-      - name: Upload Docker Image
-        uses: actions/upload-artifact@v4
-        with:
-          name: node1-docker-image
-          path: node1-image.tar
-
-
-  # ============================================================
-  # 2. PUSH TO DOCKER HUB
-  # ============================================================
-
-  push-dockerhub:
-    name: 2 - Push to Docker Hub
-    needs: build
-    runs-on: ubuntu-latest
-
-    steps:
-
-      - name: Download Docker Image
-        uses: actions/download-artifact@v4
-        with:
-          name: node1-docker-image
-
-      - name: Load Docker Image
-        run: |
-          docker load -i node1-image.tar
-
-      - name: Login to Docker Hub
+      - name: Docker Hub Login
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Tag Image for Docker Hub
+      # STEP 4: Build Docker Image
+
+      - name: Build Docker Image
+        env:
+          IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/node1
+          IMAGE_TAG: ${{ github.sha }}
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+
         run: |
-          docker tag \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+          docker build \
+            -t "$IMAGE_NAME:$IMAGE_TAG" \
+            -t "$IMAGE_NAME:$APP_VERSION" \
+            .
 
-      - name: Push Image to Docker Hub
+      # STEP 5: Push Docker Image
+
+      - name: Push Docker Image
+        env:
+          IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/node1
+          IMAGE_TAG: ${{ github.sha }}
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+
         run: |
-          docker push \
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+          docker push "$IMAGE_NAME:$IMAGE_TAG"
+          docker push "$IMAGE_NAME:$APP_VERSION"
 
+  # ======================================
+  # JOB 2: UPDATE KUBERNETES MANIFEST
+  # ======================================
 
-  # ============================================================
-  # 3. PUSH TO GHCR
-  # ============================================================
+  update-manifest:
 
-  push-ghcr:
-    name: 3 - Push to GHCR
-    needs: build
+    name: Update Kubernetes Deployment Manifest
+
+    needs: build-and-push
+
     runs-on: ubuntu-latest
 
     steps:
 
-      - name: Download Docker Image
-        uses: actions/download-artifact@v4
+      # STEP 1: Checkout ArgoCD Repository
+
+      - name: Checkout ArgoCD Repository
+        uses: actions/checkout@v4
         with:
-          name: node1-docker-image
+          repository: folaneganesh75-afk/node1-argo
+          ref: main
+          token: ${{ secrets.ARGOCD_REPO_TOKEN }}
+          path: manifests
 
-      - name: Load Docker Image
+      # STEP 2: Update Docker Image Tag
+
+      - name: Update Deployment Image
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/node1:${{ github.sha }}
+
         run: |
-          docker load -i node1-image.tar
+          sed -i "s|image: .*|image: $IMAGE|" \
+            manifests/k8s/deployment.yml
 
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # STEP 3: Commit and Push Changes
 
-      - name: Tag Image for GHCR
+      - name: Commit and Push Manifest
         run: |
-          docker tag \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
-            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
 
-      - name: Push Image to GHCR
-        run: |
-          docker push \
-            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
+          cd manifests
 
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-  # ============================================================
-  # 4. PUSH TO AWS ECR
-  # ============================================================
+          git add k8s/deployment.yml
 
-  push-ecr:
-    name: 4 - Push to AWS ECR
-    needs: build
-    runs-on: ubuntu-latest
+          if git diff --cached --quiet; then
+            echo "No manifest changes detected"
+            exit 0
+          fi
 
-    steps:
+          git commit -m "Update node1 image to ${{ github.sha }}"
 
-      - name: Download Docker Image
-        uses: actions/download-artifact@v4
-        with:
-          name: node1-docker-image
-
-      - name: Load Docker Image
-        run: |
-          docker load -i node1-image.tar
-
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Login to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Tag Image for ECR
-        run: |
-          docker tag \
-            ${{ env.IMAGE_NAME }}:${{ env.VERSION }} \
-            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.VERSION }}
-
-      - name: Push Image to ECR
-        run: |
-          docker push \
-            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.VERSION }}
-
-
-  # ============================================================
-  # 5. DEPLOY ON EC2
-  # ============================================================
-
-  deploy:
-    name: 5 - Deploy on EC2
-    needs:
-      - push-dockerhub
-      - push-ghcr
-      - push-ecr
-    runs-on: ubuntu-latest
-
-    steps:
-
-      - name: Deploy Application on EC2
-        uses: appleboy/ssh-action@v1.2.2
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-
-            echo "Pulling latest Docker image..."
-
-            docker pull \
-              ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
-
-            echo "Stopping old container..."
-
-            docker stop node1-container || true
-
-            echo "Removing old container..."
-
-            docker rm node1-container || true
-
-            echo "Starting new container..."
-
-            docker run -d \
-              --name node1-container \
-              -p 80:3000 \
-              ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}
-
-            echo "Deployment completed."
-
-
-  # ============================================================
-  # 6. POST DEPLOYMENT
-  # ============================================================
-
-  post-deploy:
-    name: 6 - Post Deployment Verification
-    needs: deploy
-    runs-on: ubuntu-latest
-
-    steps:
-
-      - name: Check Application on EC2
-        uses: appleboy/ssh-action@v1.2.2
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-
-            echo "=============================="
-            echo "Docker Container Status"
-            echo "=============================="
-
-            docker ps
-
-            echo ""
-            echo "=============================="
-            echo "Application Logs"
-            echo "=============================="
-
-            docker logs --tail 20 node1-container
-
-            echo ""
-            echo "=============================="
-            echo "Deployment Successful"
-            echo "=============================="
+          git push origin main
