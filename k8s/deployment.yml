@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: node1
-          image: abhisalunke16/node1:7d4900e2c4aa475f3f61cf850280c85b382e9f09
+          image: abhisalunke16/node1:1.0.0
           imagePullPolicy: Always
           ports:
             - containerPort: 3000
