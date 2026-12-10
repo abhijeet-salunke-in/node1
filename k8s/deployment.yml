@@ -21,7 +21,7 @@ spec:
       containers:
         - name: node1
 
-          image: abhisalunke16/node1:9b2a273f2745b9a965773becf9ce542f34957aaa
+          image: abhisalunke16/node1:4346dc62d0e8dbe8fff98c21d2faff0b8c0c6d45
 
           imagePullPolicy: Always
 
