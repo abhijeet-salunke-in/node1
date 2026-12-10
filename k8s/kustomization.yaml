@@ -8,4 +8,4 @@ resources:
 
 images:
   - name: abhisalunke16/node1
-    newTag: v1
+    newTag: 1.0.0
