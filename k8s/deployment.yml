@@ -1,48 +1,39 @@
+
 apiVersion: apps/v1
 kind: Deployment
-
 metadata:
   name: node1
   namespace: default
-
 spec:
   replicas: 2
-
   selector:
     matchLabels:
       app: node1
-
   template:
     metadata:
       labels:
         app: node1
-
     spec:
       containers:
         - name: node1
-
-          image: abhisalunke16/node1:4346dc62d0e8dbe8fff98c21d2faff0b8c0c6d45
-
+          image: abhisalunke16/node1:v1
           imagePullPolicy: Always
-
           ports:
-            - name: http
-              containerPort: 3000
-              protocol: TCP
+            - containerPort: 3000
 
           readinessProbe:
             httpGet:
               path: /health
               port: 3000
-            initialDelaySeconds: 10
-            periodSeconds: 5
+            initialDelaySeconds: 5
+            periodSeconds: 10
 
           livenessProbe:
             httpGet:
               path: /health
               port: 3000
-            initialDelaySeconds: 20
-            periodSeconds: 10
+            initialDelaySeconds: 15
+            periodSeconds: 20
 
           resources:
             requests:
